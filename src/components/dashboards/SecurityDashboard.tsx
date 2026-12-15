@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Shield, 
@@ -21,11 +21,14 @@ import {
   where, 
   onSnapshot, 
   doc, 
-  updateDoc,
+  runTransaction,
   getDoc,
-  orderBy
+  orderBy,
+  serverTimestamp
 } from 'firebase/firestore';
 import { toast } from 'sonner';
+import { COLLECTIONS } from '@/schema/constants';
+import { getDepartmentLabel, toSafeDate } from '@/schema/normalize';
 
 interface SecurityDashboardProps {
   user: RegistrationData;
@@ -55,121 +58,126 @@ const SecurityDashboard = ({ user, onLogout }: SecurityDashboardProps) => {
   const [passes, setPasses] = useState<SecurityGatePass[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
+  const snapshotSeqRef = useRef(0);
 
-  // Helper: Format Firestore Timestamp (Same as GatePass.tsx)
   const formatTime = (timestamp: any) => {
-    if (!timestamp) return "N/A";
-    // Handle both Firestore Timestamp and JS Date objects
-    const date = timestamp.toDate ? timestamp.toDate() : new Date(timestamp);
+    const date = toSafeDate(timestamp);
+    if (!date) return 'N/A';
     return date.toLocaleString('en-IN', {
-        day: '2-digit', month: 'short', 
-        hour: '2-digit', minute: '2-digit', hour12: true 
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
     });
   };
 
   useEffect(() => {
     setLoading(true);
-    
-    // 1. Query 'gate_passes' where status is 'APPROVED'
-    // We strictly filter for APPROVED passes for the security guard
-    const passesRef = collection(db, 'gate_passes');
+    const passesRef = collection(db, COLLECTIONS.GATE_PASSES);
     const q = query(
-      passesRef, 
-      where("status", "==", "APPROVED"),
-      orderBy("createdAt", "desc")
+      passesRef,
+      where('status', '==', 'APPROVED'),
+      orderBy('createdAt', 'desc')
     );
 
-    console.log("Listening for APPROVED gate passes...");
+    const unsubscribe = onSnapshot(
+      q,
+      async (snapshot) => {
+        const seq = ++snapshotSeqRef.current;
+        try {
+          const fullDataPromises = snapshot.docs.map(async (passDoc) => {
+            const passData = passDoc.data();
+            const studentUid = passData.studentUid || passData.userId;
 
-    const unsubscribe = onSnapshot(q, async (snapshot) => {
-      try {
-        // 2. Map through passes and fetch User Details (Same logic as GatePass.tsx)
-        const fullDataPromises = snapshot.docs.map(async (passDoc) => {
-          const passData = passDoc.data();
-          
-          let studentName = "Unknown Student";
-          let department = "N/A";
-          let semester = "N/A";
-          let studentId = "N/A";
+            let studentName = passData.studentName || 'Unknown Student';
+            let department = passData.department ? getDepartmentLabel(passData.department) : 'N/A';
+            let semester = passData.semester || 'N/A';
+            let studentId = passData.studentId || 'N/A';
 
-          // Fetch User Data using userId
-          if (passData.userId) {
-            try {
-              const userDocRef = doc(db, "users", passData.userId);
-              const userDoc = await getDoc(userDocRef);
-              
-              if (userDoc.exists()) {
-                const userData = userDoc.data();
-                // Logic from GatePass.tsx: check full_name OR name
-                studentName = userData.full_name || userData.name || "Unknown";
-                department = userData.department || userData.branch || "General";
-                semester = userData.semester || "N/A";
-                // Try to find a student ID/USN if it exists
-                studentId = userData.studentId || userData.usn || userData.employeeId || "N/A";
+            if (studentUid && (!passData.studentName || !passData.studentId)) {
+              try {
+                const userDoc = await getDoc(doc(db, COLLECTIONS.USERS, studentUid));
+                if (userDoc.exists()) {
+                  const u = userDoc.data();
+                  studentName = u.name || u.full_name || studentName;
+                  department = getDepartmentLabel(u.department || u.branch);
+                  semester = u.semester || semester;
+                  studentId = u.studentId || u.usn || u.employeeId || studentId;
+                }
+              } catch (err) {
+                console.error('Error fetching student details:', err);
               }
-            } catch (err) {
-              console.error("Error fetching user details:", err);
             }
+
+            return {
+              id: passDoc.id,
+              userId: studentUid,
+              reason: passData.reason,
+              status: passData.status,
+              outTime: formatTime(passData.outTime),
+              expectedReturn: formatTime(passData.expectedReturn),
+              createdAt: passData.createdAt,
+              studentName,
+              department,
+              semester,
+              studentId,
+            } as SecurityGatePass;
+          });
+
+          const resolvedData = await Promise.all(fullDataPromises);
+          if (seq === snapshotSeqRef.current) {
+            setPasses(resolvedData);
+            setLoading(false);
           }
-
-          return {
-            id: passDoc.id,
-            userId: passData.userId,
-            reason: passData.reason,
-            status: passData.status,
-            outTime: formatTime(passData.outTime),
-            expectedReturn: formatTime(passData.expectedReturn),
-            createdAt: passData.createdAt, // Keep raw for sorting if needed, or use formatted
-            studentName,
-            department,
-            semester,
-            studentId
-          } as SecurityGatePass;
-        });
-
-        // Resolve all user lookups
-        const resolvedData = await Promise.all(fullDataPromises);
-        setPasses(resolvedData);
-        setLoading(false);
-        
-      } catch (error) {
-        console.error("Error processing security data:", error);
-        toast.error("Sync Error");
+        } catch (error) {
+          console.error('Error processing security data:', error);
+          toast.error('Sync Error');
+          setLoading(false);
+        }
+      },
+      (error) => {
+        console.error('Snapshot error:', error);
+        toast.error('Connection Error', { description: 'Unable to sync approved gate passes.' });
         setLoading(false);
       }
-    }, (error) => {
-      console.error("Snapshot error:", error);
-      // Fallback for permission errors or offline
-      toast.error("Connection Error", { description: "Waiting for connection..." });
-      setLoading(false);
-    });
+    );
 
     return () => unsubscribe();
   }, [refreshTrigger]);
 
   const handleManualRefresh = () => {
-    setRefreshTrigger(prev => prev + 1);
-    toast.info("Refreshing Feed...");
+    setRefreshTrigger((prev) => prev + 1);
+    toast.info('Refreshing Feed...');
   };
 
   const handleProcessPass = async (passId: string, studentName: string) => {
     try {
-      const passRef = doc(db, 'gate_passes', passId);
-      
-      // Update status to 'COMPLETED' (Uppercase to match convention)
-      // This removes it from the 'APPROVED' view
-      await updateDoc(passRef, {
-        status: 'COMPLETED',
-        actualExitTime: new Date().toISOString(),
-        securityActionBy: user.name || "Security Guard"
+      const passRef = doc(db, COLLECTIONS.GATE_PASSES, passId);
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(passRef);
+        if (!snap.exists()) {
+          throw new Error('Gate pass no longer exists');
+        }
+        const current = snap.data();
+        if (current.status !== 'APPROVED') {
+          throw new Error(`Cannot process pass with status "${current.status}"`);
+        }
+        tx.update(passRef, {
+          status: 'COMPLETED',
+          actualExitTime: serverTimestamp(),
+          guardUid: user.uid || '',
+          guardName: user.name || 'Security Guard',
+          updatedAt: serverTimestamp(),
+        });
       });
 
       toast.success('Pass Logged', {
-        description: `${studentName} marked as exited/entered.`
+        description: `${studentName} marked as exited.`,
       });
-    } catch (error) {
-      console.error("Error updating pass:", error);
-      toast.error("Action Failed");
+    } catch (error: any) {
+      console.error('Error updating pass:', error);
+      toast.error('Action Failed', { description: error?.message || 'Could not process gate pass' });
     }
   };
 

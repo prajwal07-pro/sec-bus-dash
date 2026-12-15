@@ -28,6 +28,7 @@ const RegistrationWizard = ({ onComplete, isLoginOnly = false, onLogin }: Regist
     password: '',
   });
   const [faceVector, setFaceVector] = useState<number[] | null>(null);
+  const [faceConsent, setFaceConsent] = useState(false);
 
   const handleNext = () => {
     if (currentStep < STEPS.length - 1) {
@@ -42,13 +43,13 @@ const RegistrationWizard = ({ onComplete, isLoginOnly = false, onLogin }: Regist
   };
 
   const handleComplete = () => {
-    if (selectedRole && faceVector) {
+    if (selectedRole) {
       onComplete({
         name: formData.name,
         role: selectedRole,
         email: formData.email,
         password: formData.password,
-        faceVector,
+        faceVector: faceConsent && faceVector ? faceVector : undefined,
         isAuthorized: false,
       });
     }
@@ -59,9 +60,9 @@ const RegistrationWizard = ({ onComplete, isLoginOnly = false, onLogin }: Regist
       case 0:
         return selectedRole !== null;
       case 1:
-        return formData.name && formData.email && formData.password;
+        return formData.name.trim().length >= 2 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email.trim()) && formData.password.length >= 6;
       case 2:
-        return faceVector !== null;
+        return true;
       default:
         return false;
     }
@@ -130,6 +131,13 @@ const RegistrationWizard = ({ onComplete, isLoginOnly = false, onLogin }: Regist
               )}
             </AnimatePresence>
           </div>
+
+          {currentStep === 2 && !isLoginOnly && (
+            <label className="max-w-lg mx-auto flex gap-2 text-sm text-muted-foreground">
+              <input type="checkbox" checked={faceConsent} onChange={event => setFaceConsent(event.target.checked)} />
+              I consent to storing my face descriptor privately. Face checking is optional prototype verification after password sign in.
+            </label>
+          )}
 
           {/* Navigation buttons */}
           {!isLoginOnly && (

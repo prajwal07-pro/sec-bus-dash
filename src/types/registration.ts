@@ -1,11 +1,14 @@
 export type UserRole = 'guard' | 'driver';
 
 export interface RegistrationData {
+  uid?: string;
   name: string;
   role: UserRole;
   email: string;
   password?: string;
-  faceVector: number[];
+  faceVector?: number[];
+  hasBiometric?: boolean;
+  accountStatus?: 'active' | 'pending_approval' | 'suspended';
   isAuthorized: boolean;
 }
 

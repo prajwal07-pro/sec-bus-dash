@@ -1,73 +1,14 @@
-# Welcome to your Lovable project
+# Security and Driver Portal
 
-## Project info
+Independent React/Vite personnel app. Guards see approved gate passes and log completed exits. Drivers select an authorized bus and broadcast GPS from the active browser trip. It uses the same Firebase Authentication and Cloud Firestore project as the student and teacher apps; those websites need not run for this portal to connect.
 
-**URL**: https://lovable.dev/projects/REPLACE_WITH_PROJECT_ID
+## Setup
 
-## How can I edit this code?
+1. Create or use the shared Firebase Spark project with Email/Password Authentication and Cloud Firestore. Apply the teacher repository's `firestore.rules` and indexes; its `DATABASE_SCHEMA.md` defines the shared records.
+2. Register a Firebase web app. Copy `.env.example` to `.env` here and fill the five `VITE_FIREBASE_*` values. The project ID must match both other apps. `VITE_COLLEGE_TIMEZONE` defaults to `Asia/Kolkata`.
+3. Register guard and driver accounts, then approve their pending `users/{authUid}` profiles from the root `../admin.html` page after the first admin is bootstrapped in Firebase Console. Create `buses/{id}` through that page with `busNumber`, permanent `route`, `status: "STOPPED"`, and optionally `assignedDriverUid`. No passwords belong in Firestore.
+4. Run `npm ci`, `npm run dev` (port 8082), `npm run typecheck`, `npm run lint`, `npm test`, and `npm run build` as needed.
 
-There are several ways of editing your application.
+Auth is in memory, so a refresh requires a new password sign in. Facial enrollment is an optional client-side prototype check, not an identity provider. GPS requires HTTPS, location permission, and an open foreground browser; it cannot reliably continue on a locked phone or suspended tab. If an Auth account exists without its profile, sign in and finish registration with the same email. Existing Firestore-only users need new Firebase Auth accounts with matching UID profiles.
 
-**Use Lovable**
-
-Simply visit the [Lovable Project](https://lovable.dev/projects/REPLACE_WITH_PROJECT_ID) and start prompting.
-
-Changes made via Lovable will be committed automatically to this repo.
-
-**Use your preferred IDE**
-
-If you want to work locally using your own IDE, you can clone this repo and push changes. Pushed changes will also be reflected in Lovable.
-
-The only requirement is having Node.js & npm installed - [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating)
-
-Follow these steps:
-
-```sh
-# Step 1: Clone the repository using the project's Git URL.
-git clone <YOUR_GIT_URL>
-
-# Step 2: Navigate to the project directory.
-cd <YOUR_PROJECT_NAME>
-
-# Step 3: Install the necessary dependencies.
-npm i
-
-# Step 4: Start the development server with auto-reloading and an instant preview.
-npm run dev
-```
-
-**Edit a file directly in GitHub**
-
-- Navigate to the desired file(s).
-- Click the "Edit" button (pencil icon) at the top right of the file view.
-- Make your changes and commit the changes.
-
-**Use GitHub Codespaces**
-
-- Navigate to the main page of your repository.
-- Click on the "Code" button (green button) near the top right.
-- Select the "Codespaces" tab.
-- Click on "New codespace" to launch a new Codespace environment.
-- Edit files directly within the Codespace and commit and push your changes once you're done.
-
-## What technologies are used for this project?
-
-This project is built with:
-
-- Vite
-- TypeScript
-- React
-- shadcn-ui
-- Tailwind CSS
-
-## How can I deploy this project?
-
-Simply open [Lovable](https://lovable.dev/projects/REPLACE_WITH_PROJECT_ID) and click on Share -> Publish.
-
-## Can I connect a custom domain to my Lovable project?
-
-Yes, you can!
-
-To connect a domain, navigate to Project > Settings > Domains and click Connect Domain.
-
-Read more here: [Setting up a custom domain](https://docs.lovable.dev/features/custom-domain#custom-domain)
+Deploy this directory alone to Vercel with Vite, `npm ci`, `npm run build`, output `dist`, and its own environment variables. Add the deployed domain to Firebase Authentication authorized domains if needed. `vercel.json` handles direct routes. If no buses appear, create the bus configuration records; if updates fail, check the assigned driver UID and Firestore rules.

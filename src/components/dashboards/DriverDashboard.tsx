@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Bus, 
@@ -17,9 +17,12 @@ import {
   collection, 
   getDocs, 
   doc, 
-  updateDoc 
+  updateDoc,
+  runTransaction,
+  serverTimestamp
 } from 'firebase/firestore';
 import { toast } from 'sonner';
+import { COLLECTIONS } from '@/schema/constants';
 
 interface DriverDashboardProps {
   user: RegistrationData;
@@ -29,144 +32,192 @@ interface DriverDashboardProps {
 interface BusData {
   id: string;
   busNumber: string;
-  driver: string;
+  driver?: string;
+  assignedDriverUid?: string | null;
+  driverName?: string;
+  activeTripId?: string | null;
   route: string;
   status: string;
   currentLocation?: {
     lat: number;
     lng: number;
-  };
+  } | null;
 }
+
+const GPS_THROTTLE_MS = 20000;
 
 const DriverDashboard = ({ user, onLogout }: DriverDashboardProps) => {
   const [buses, setBuses] = useState<BusData[]>([]);
   const [selectedBus, setSelectedBus] = useState<BusData | null>(null);
   const [isTripActive, setIsTripActive] = useState(false);
-  const [isConnecting, setIsConnecting] = useState(false); // New loading state
+  const [isConnecting, setIsConnecting] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [watchId, setWatchId] = useState<number | null>(null);
+  const watchIdRef = useRef<number | null>(null);
+  const lastWriteAtRef = useRef<number>(0);
+  const lastPositionRef = useRef<{ lat: number; lng: number } | null>(null);
+  const activeBusRef = useRef<BusData | null>(null);
 
-  // 1. Fetch available buses on mount
   useEffect(() => {
     const fetchBuses = async () => {
       try {
-        const querySnapshot = await getDocs(collection(db, 'buses'));
-        const busList = querySnapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        } as BusData));
+        const querySnapshot = await getDocs(collection(db, COLLECTIONS.BUSES));
+        const busList = querySnapshot.docs
+          .map((d) => ({ id: d.id, ...d.data() } as BusData))
+          .filter((b) => !b.assignedDriverUid || b.assignedDriverUid === user.uid);
         setBuses(busList);
       } catch (error) {
-        console.error("Error fetching buses:", error);
-        toast.error("Failed to load buses");
+        console.error('Error fetching buses:', error);
+        toast.error('Failed to load buses');
       } finally {
         setLoading(false);
       }
     };
 
     fetchBuses();
-  }, []);
+  }, [user.uid]);
 
-  // 2. Stop GPS tracking when component unmounts
   useEffect(() => {
     return () => {
-      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+      if (watchIdRef.current !== null) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      const active = activeBusRef.current;
+      if (active) void updateDoc(doc(db, COLLECTIONS.BUSES, active.id), { status: 'STOPPED', activeTripId: null, speed: 0, lastLocationUpdate: serverTimestamp() });
     };
-  }, [watchId]);
+  }, []);
 
-  // 3. Handle Trip Start/Stop
+  const stopTripInternal = async (bus: BusData | null) => {
+    if (watchIdRef.current !== null) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+    setIsTripActive(false);
+    setIsConnecting(false);
+    activeBusRef.current = null;
+
+    if (bus) {
+      try {
+        await updateDoc(doc(db, COLLECTIONS.BUSES, bus.id), {
+          status: 'STOPPED',
+          activeTripId: null,
+          speed: 0,
+          lastLocationUpdate: serverTimestamp(),
+        });
+        toast.info('Trip Ended', { description: 'Location sharing stopped.' });
+      } catch (err) {
+        console.error('Error stopping trip:', err);
+      }
+    }
+  };
+
   const toggleTrip = async () => {
     if (isTripActive) {
-      // --- STOP TRIP ---
-      if (watchId !== null) {
-        navigator.geolocation.clearWatch(watchId);
-        setWatchId(null);
-      }
-      setIsTripActive(false);
-      setIsConnecting(false);
-      
-      if (selectedBus) {
-        try {
-          await updateDoc(doc(db, 'buses', selectedBus.id), {
-            status: 'stopped',
-            route: 'Depot / Stopped'
-          });
-          toast.info("Trip Ended", { description: "Location sharing stopped." });
-        } catch (err) {
-          console.error("Error updating DB:", err);
-        }
-      }
-
-    } else {
-      // --- START TRIP ---
-      if (!selectedBus) return;
-
-      // CHECK 1: Is Geolocation supported?
-      if (!('geolocation' in navigator)) {
-        toast.error("Not Supported", { description: "Your device does not support GPS." });
-        return;
-      }
-
-      // CHECK 2: Is the connection secure? (HTTPS or Localhost)
-      if (!window.isSecureContext) {
-        toast.error("Security Error", { 
-          description: "GPS blocked! You must use 'localhost' or HTTPS. It will not work on 'http://192.168...'" 
-        });
-        return;
-      }
-
-      setIsConnecting(true); // Show loading spinner immediately
-      toast.loading("Requesting GPS Access...");
-
-      const id = navigator.geolocation.watchPosition(
-        // SUCCESS CALLBACK
-        async (position) => {
-          toast.dismiss(); // Remove loading toast
-          setIsConnecting(false); // Stop spinner
-          setIsTripActive(true);  // Activate UI
-
-          const { latitude, longitude, speed } = position.coords;
-          const currentSpeed = speed || 0;
-          const isMoving = currentSpeed > 0.5;
-
-          try {
-            await updateDoc(doc(db, 'buses', selectedBus.id), {
-              currentLocation: {
-                lat: latitude,
-                lng: longitude
-              },
-              status: isMoving ? 'moving' : 'stopped',
-              route: isMoving ? `En Route (${latitude.toFixed(4)}, ${longitude.toFixed(4)})` : "Stationary"
-            });
-          } catch (error) {
-            console.error("Firebase Update Error:", error);
-          }
-        },
-        // ERROR CALLBACK
-        (error) => {
-          toast.dismiss();
-          setIsConnecting(false);
-          setIsTripActive(false);
-          
-          let errorMessage = "Unknown GPS Error";
-          switch(error.code) {
-            case 1: errorMessage = "Permission Denied. Please allow location access."; break;
-            case 2: errorMessage = "Position Unavailable. Check GPS signal."; break;
-            case 3: errorMessage = "GPS Timeout. Try again."; break;
-          }
-          console.error("GPS Error:", error);
-          toast.error("GPS Failed", { description: errorMessage });
-        },
-        // OPTIONS
-        {
-          enableHighAccuracy: true,
-          maximumAge: 0,
-          timeout: 10000
-        }
-      );
-      
-      setWatchId(id);
+      await stopTripInternal(selectedBus);
+      return;
     }
+
+    if (!selectedBus) return;
+    if (!('geolocation' in navigator)) {
+      toast.error('Not Supported', { description: 'Your device does not support GPS.' });
+      return;
+    }
+    if (!window.isSecureContext) {
+      toast.error('Security Error', {
+        description: 'GPS requires HTTPS or localhost.',
+      });
+      return;
+    }
+
+    setIsConnecting(true);
+    lastWriteAtRef.current = 0;
+    lastPositionRef.current = null;
+    const loadingToastId = toast.loading('Locking bus & requesting GPS...');
+
+    try {
+      const busRef = doc(db, COLLECTIONS.BUSES, selectedBus.id);
+      const tripId = `trip_${Date.now()}`;
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(busRef);
+        if (!snap.exists()) throw new Error('Bus not found');
+        const current = snap.data();
+        if (current.assignedDriverUid && current.assignedDriverUid !== user.uid) {
+          throw new Error('Another driver currently has an active trip on this bus.');
+        }
+        tx.update(busRef, {
+          assignedDriverUid: user.uid || '',
+          driverName: user.name || 'Driver',
+          activeTripId: tripId,
+          status: 'STOPPED',
+          lastLocationUpdate: serverTimestamp(),
+        });
+      });
+      activeBusRef.current = selectedBus;
+    } catch (err: any) {
+      toast.dismiss(loadingToastId);
+      setIsConnecting(false);
+      toast.error('Cannot Start Trip', { description: err?.message || 'Bus lock failed' });
+      return;
+    }
+
+    const id = navigator.geolocation.watchPosition(
+      async (position) => {
+        toast.dismiss(loadingToastId);
+        setIsConnecting(false);
+        setIsTripActive(true);
+
+        const now = Date.now();
+        if (now - lastWriteAtRef.current < GPS_THROTTLE_MS) return;
+        const { latitude, longitude, speed } = position.coords;
+        const last = lastPositionRef.current;
+        if (last && Math.abs(last.lat - latitude) < 0.0001 && Math.abs(last.lng - longitude) < 0.0001 && now - lastWriteAtRef.current < 60000) return;
+        lastWriteAtRef.current = now;
+        lastPositionRef.current = { lat: latitude, lng: longitude };
+        const currentSpeed = speed ?? 0;
+        const isMoving = currentSpeed > 0.5;
+
+        try {
+          await updateDoc(doc(db, COLLECTIONS.BUSES, selectedBus.id), {
+            currentLocation: {
+              lat: latitude,
+              lng: longitude,
+            },
+            speed: currentSpeed,
+            status: isMoving ? 'MOVING' : 'STOPPED',
+            lastLocationUpdate: serverTimestamp(),
+          });
+        } catch (error) {
+          console.error('Firebase GPS update error:', error);
+        }
+      },
+      (error) => {
+        toast.dismiss(loadingToastId);
+        setIsConnecting(false);
+        setIsTripActive(false);
+        void stopTripInternal(selectedBus);
+
+        let errorMessage = 'Unknown GPS Error';
+        switch (error.code) {
+          case 1:
+            errorMessage = 'Permission Denied. Please allow location access.';
+            break;
+          case 2:
+            errorMessage = 'Position Unavailable. Check GPS signal.';
+            break;
+          case 3:
+            errorMessage = 'GPS Timeout. Try again.';
+            break;
+        }
+        toast.error('GPS Failed', { description: errorMessage });
+      },
+      {
+        enableHighAccuracy: true,
+        maximumAge: 0,
+        timeout: 10000,
+      }
+    );
+
+    watchIdRef.current = id;
   };
 
   const handleBusSelect = (bus: BusData) => {

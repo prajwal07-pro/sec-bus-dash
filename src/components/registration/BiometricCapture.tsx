@@ -11,7 +11,9 @@ interface BiometricCaptureProps {
 }
 
 const BiometricCapture = ({ role, onCapture, capturedVector }: BiometricCaptureProps) => {
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isModelLoaded, setIsModelLoaded] = useState(false);
@@ -49,6 +51,7 @@ const BiometricCapture = ({ role, onCapture, capturedVector }: BiometricCaptureP
       const newStream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'user', width: 640, height: 480 }
       });
+      streamRef.current = newStream;
       setStream(newStream);
       setIsStreaming(true);
       setError(null);
@@ -63,21 +66,21 @@ const BiometricCapture = ({ role, onCapture, capturedVector }: BiometricCaptureP
     if (node && stream) {
       node.srcObject = stream;
     }
-    // @ts-ignore
     videoRef.current = node;
   }, [stream]);
 
-  // Stop camera stream
+  // Stop camera stream safely using ref
   const stopCamera = useCallback(() => {
-    if (stream) {
-      stream.getTracks().forEach(track => track.stop());
-      setStream(null);
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
     }
+    setStream(null);
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
     setIsStreaming(false);
-  }, [stream]);
+  }, []);
 
   // Detect face and extract descriptor
   const captureFace = useCallback(async () => {
@@ -113,7 +116,7 @@ const BiometricCapture = ({ role, onCapture, capturedVector }: BiometricCaptureP
         }
         
         // Delay to show the detection, then save
-        setTimeout(() => {
+        timeoutRef.current = setTimeout(() => {
           onCapture(faceVector);
           stopCamera();
           setIsScanning(false);
@@ -127,12 +130,15 @@ const BiometricCapture = ({ role, onCapture, capturedVector }: BiometricCaptureP
       setError('Face detection failed. Please try again.');
       setIsScanning(false);
     }
-  }, [isModelLoaded, onCapture]);
+  }, [isModelLoaded, onCapture, stopCamera]);
 
   // Cleanup on unmount
   useEffect(() => {
-    return () => stopCamera();
-  }, []);
+    return () => {
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+      stopCamera();
+    };
+  }, [stopCamera]);
 
   return (
     <motion.div
@@ -158,13 +164,13 @@ const BiometricCapture = ({ role, onCapture, capturedVector }: BiometricCaptureP
             capturedVector 
               ? 'border-green-500' 
               : faceDetected 
-                ? `border-${accentColor}` 
+                ? 'border-primary'
                 : 'border-muted-foreground/30'
           } ${isScanning ? 'animate-pulse' : ''}`}>
             <div className={`absolute inset-2 rounded-full border-2 border-dashed ${
               capturedVector 
                 ? 'border-green-500/50' 
-                : `border-${accentColor}/50`
+                : 'border-primary/50'
             } ${isScanning ? 'biometric-ring' : ''}`} />
           </div>
 
@@ -196,7 +202,7 @@ const BiometricCapture = ({ role, onCapture, capturedVector }: BiometricCaptureP
                   />
                   <canvas
                     ref={canvasRef}
-                    className="absolute inset-0 w-full h-full"
+                    className="absolute inset-0 w-full h-full -scale-x-100"
                   />
                   {isScanning && (
                     <div className="scan-line" />
